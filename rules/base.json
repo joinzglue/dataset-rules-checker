@@ -1,0 +1,25 @@
+{
+  "rules": [
+    {
+      "code": "empty-text",
+      "scope": "record",
+      "severity": "error",
+      "when": ["=", ["length", "text"], 0],
+      "message": "Текст пуст"
+    },
+    {
+      "code": "duplicate",
+      "scope": "exact-group",
+      "severity": "error",
+      "when": ["=", "distinct_labels", 1],
+      "message": "Одинаковые тексты и метки"
+    },
+    {
+      "code": "label-conflict",
+      "scope": "exact-group",
+      "severity": "warning",
+      "when": [">", "distinct_labels", 1],
+      "message": "Одинаковый текст, разные метки"
+    }
+  ]
+}

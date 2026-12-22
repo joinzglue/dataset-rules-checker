@@ -1,0 +1,8 @@
+text,label
+Доставка вовремя,positive
+Курьер приехал,positive
+Курьер приехал,positive
+Ждал неделю,negative
+Ждал неделю,positive
+,negative
+Всё хорошо,positve

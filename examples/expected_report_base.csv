@@ -1,0 +1,4 @@
+code,severity,row_ids,message
+duplicate,error,2|3,Одинаковые тексты и метки
+label-conflict,warning,4|5,"Одинаковый текст, разные метки"
+empty-text,error,6,Текст пуст
