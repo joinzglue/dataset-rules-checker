@@ -1,6 +1,7 @@
 (ns checker.engine-test
   (:require [clojure.test :refer [deftest is testing]]
-            [checker.engine :as engine]))
+            [checker.engine :as engine]
+            [checker.rules :as rules]))
 
 (def ^:private base-compiled-rules
   {:classes nil
@@ -133,3 +134,123 @@
             "label_counts" {"" 1 "typo" 2}
             "issue_counts" {"empty-text" 1 "invalid-label" 3 "duplicate" 1}}
            (get res "stats")))))
+
+(def ^:private extended-ruleset-raw
+  {"classes" ["positive" "negative"]
+   "params"  {"min_length" 3 "max_length" 1000 "min_class_share" 25}
+   "rules"
+   [{"code" "empty-text" "scope" "record" "severity" "error"
+     "when" ["=" ["length" "text"] 0]
+     "message" "Текст пуст"}
+    {"code" "invalid-label" "scope" "record" "severity" "warning"
+     "when" ["=" "label" ["quote" ""]]
+     "message" "Метка пуста"}
+    {"code" "invalid-label" "scope" "record" "severity" "warning"
+     "when" ["and" ["!=" "label" ["quote" ""]] ["not" ["in" "label" "classes"]]]
+     "message" "Метка «{label}» вне списка классов"}
+    {"code" "too-short" "scope" "record" "severity" "error"
+     "when" ["and" [">" ["length" "text"] 0] ["<" ["length" "text"] "min_length"]]
+     "message" "Текст короче {min_length} символов"}
+    {"code" "too-long" "scope" "record" "severity" "warning"
+     "when" [">" ["length" "text"] "max_length"]
+     "message" "Текст длиннее {max_length} символов"}
+    {"code" "noise-pattern" "scope" "record" "severity" "error"
+     "when" ["or"
+             ["matches" "text" ["quote" "<[^>]+>"]]
+             ["matches" "text" ["quote" "https?://|www\\."]]
+             ["matches" "text" ["quote" "^[\\p{P}\\s]+$"]]]
+     "message" "В тексте HTML-теги или ссылки, либо только пунктуация"}
+    {"code" "duplicate" "scope" "exact-group" "severity" "error"
+     "when" ["=" "distinct_labels" 1]
+     "message" "Одинаковые тексты и метки"}
+    {"code" "label-conflict" "scope" "exact-group" "severity" "warning"
+     "when" [">" "distinct_labels" 1]
+     "message" "Одинаковый текст, разные метки"}
+    {"code" "near-duplicate" "scope" "fuzzy-group" "severity" "error"
+     "when" ["and" ["=" "distinct_labels" 1] [">" "distinct_texts" 1]]
+     "message" "Тексты совпадают без учёта регистра, пунктуации и символов"}
+    {"code" "near-label-conflict" "scope" "fuzzy-group" "severity" "warning"
+     "when" ["and" [">" "distinct_labels" 1] [">" "distinct_texts" 1]]
+     "message" "Похожие тексты, разные метки"}
+    {"code" "class-imbalance" "scope" "dataset" "severity" "warning"
+     "when" ["<" "class_share" "min_class_share"]
+     "message" "Доля класса {class}: {class_share}%"}]})
+
+(deftest evaluate-extended-control-example-test
+  (let [compiled (rules/compile-ruleset (rules/validate-ruleset extended-ruleset-raw))
+        req      {"records"
+                  [{"id" 1  "text" "Доставка вовремя"           "label" "positive"}
+                   {"id" 2  "text" "Курьер приехал"             "label" "positive"}
+                   {"id" 3  "text" "Курьер приехал"             "label" "positive"}
+                   {"id" 4  "text" "Ждал неделю"                "label" "negative"}
+                   {"id" 5  "text" "Ждал неделю"                "label" "positive"}
+                   {"id" 6  "text" ""                           "label" "negative"}
+                   {"id" 7  "text" "Всё хорошо"                 "label" "positve"}
+                   {"id" 8  "text" "Ок"                         "label" "positive"}
+                   {"id" 9  "text" "<b>Отлично!</b> https://"   "label" "positive"}
+                   {"id" 10 "text" "курьер приехал!"            "label" "positive"}]
+                  "exact_groups"
+                  [{"row_ids" [2 3] "count" 2 "distinct_labels" 1 "distinct_texts" 1}
+                   {"row_ids" [4 5] "count" 2 "distinct_labels" 2 "distinct_texts" 1}]
+                  "fuzzy_groups"
+                  [{"row_ids" [2 3 10] "count" 3 "distinct_labels" 1 "distinct_texts" 2}
+                   {"row_ids" [4 5]    "count" 2 "distinct_labels" 2 "distinct_texts" 1}]}
+        res      (engine/evaluate compiled req)]
+    (is (= ["positive" "negative"] (get res "classes")))
+    (is (= [{"code" "empty-text" "severity" "error" "scope" "record"
+             "row_ids" [6] "message" "Текст пуст"}
+            {"code" "invalid-label" "severity" "warning" "scope" "record"
+             "row_ids" [7] "message" "Метка «positve» вне списка классов"}
+            {"code" "too-short" "severity" "error" "scope" "record"
+             "row_ids" [8] "message" "Текст короче 3 символов"}
+            {"code" "noise-pattern" "severity" "error" "scope" "record"
+             "row_ids" [9] "message" "В тексте HTML-теги или ссылки, либо только пунктуация"}
+            {"code" "duplicate" "severity" "error" "scope" "exact-group"
+             "row_ids" [2 3] "message" "Одинаковые тексты и метки"}
+            {"code" "label-conflict" "severity" "warning" "scope" "exact-group"
+             "row_ids" [4 5] "message" "Одинаковый текст, разные метки"}
+            {"code" "near-duplicate" "severity" "error" "scope" "fuzzy-group"
+             "row_ids" [2 3 10] "message" "Тексты совпадают без учёта регистра, пунктуации и символов"}
+            {"code" "class-imbalance" "severity" "warning" "scope" "dataset"
+             "class" "negative" "row_ids" [] "message" "Доля класса negative: 22,2%"}]
+           (get res "issues")))
+    (is (= {"total" 10
+            "label_counts" {"positive" 7 "negative" 2 "positve" 1}
+            "issue_counts" {"empty-text" 1 "invalid-label" 1 "too-short" 1
+                            "noise-pattern" 1 "duplicate" 1 "label-conflict" 1
+                            "near-duplicate" 1 "class-imbalance" 1}}
+           (get res "stats")))))
+
+(deftest evaluate-fuzzy-conflict-and-class-imbalance-edge-cases-test
+  (let [compiled (rules/compile-ruleset
+                  (rules/validate-ruleset
+                   {"classes" ["positive" "negative" "neutral"]
+                    "params"  {"min_class_share" 25}
+                    "rules"
+                    [{"code" "near-label-conflict" "scope" "fuzzy-group" "severity" "warning"
+                      "when" ["and" [">" "distinct_labels" 1] [">" "distinct_texts" 1]]
+                      "message" "Похожие тексты, разные метки"}
+                     {"code" "class-imbalance" "scope" "dataset" "severity" "warning"
+                      "when" ["<" "class_share" "min_class_share"]
+                      "message" "Доля класса {class}: {class_share}%"}]}))]
+    (testing "Нечёткий конфликт меток и допустимый класс без единой записи (0,0%)"
+      (let [req {"records"      [{"id" 1 "text" "Отлично"  "label" "positive"}
+                                 {"id" 2 "text" "отлично!" "label" "negative"}
+                                 {"id" 3 "text" "Нормально" "label" "positive"}
+                                 {"id" 4 "text" "Хорошо"   "label" "positive"}]
+                 "fuzzy_groups" [{"row_ids" [1 2] "count" 2 "distinct_labels" 2 "distinct_texts" 2}]}
+            res (engine/evaluate compiled req)]
+        ;; positive = 75%, negative = 25% (ровно на пороге -> нет замечания), neutral = 0% -> замечание
+        (is (= [{"code" "near-label-conflict" "severity" "warning" "scope" "fuzzy-group"
+                 "row_ids" [1 2] "message" "Похожие тексты, разные метки"}
+                {"code" "class-imbalance" "severity" "warning" "scope" "dataset"
+                 "class" "neutral" "row_ids" [] "message" "Доля класса neutral: 0,0%"}]
+               (get res "issues")))))
+
+    (testing "База 0 (нет записей с допустимой меткой) -> замечания о балансе не выдаются"
+      (let [req {"records" [{"id" 1 "text" "А" "label" ""}
+                            {"id" 2 "text" "Б" "label" "unknown"}]}
+            res (engine/evaluate compiled req)]
+        (is (= [] (get res "issues")))
+        (is (= {"total" 2 "label_counts" {"" 1 "unknown" 1} "issue_counts" {}}
+               (get res "stats")))))))
