@@ -1,5 +1,6 @@
 (ns checker.rules-test
   (:require [clojure.test :refer [deftest is testing]]
+            [checker.engine :as engine]
             [checker.rules :as rules])
   (:import [clojure.lang ExceptionInfo]))
 
@@ -224,3 +225,139 @@
     (assert-rules-error #"некорректная подстановка" #(check-msg "Текст {{label}}"))
     (assert-rules-error #"неизвестное имя '\{class\}'" #(check-msg "Класс {class}"))
     (assert-rules-error #"нельзя подставлять" #(check-msg "Теги {tags}"))))
+
+(defn- compile-single-rule
+  ([scope expr msg] (compile-single-rule scope expr msg {} nil))
+  ([scope expr msg params classes]
+   (let [raw (cond-> {"rules" [{"code" "t" "scope" scope "severity" "warning"
+                                "when" expr "message" msg}]}
+               (seq params) (assoc "params" params)
+               classes      (assoc "classes" classes))]
+     (-> raw rules/validate-ruleset rules/compile-ruleset :rules first))))
+
+(deftest compile-comparisons-and-equality-test
+  (testing "Равенство и неравенство (включая целые и дробные числа)"
+    (let [r-eq  (compile-single-rule "dataset" ["=" "class_share" "thr"] "ok" {"thr" 25} ["pos"])
+          r-neq (compile-single-rule "dataset" ["!=" "class_share" "thr"] "ok" {"thr" 25} ["pos"])
+          r-str (compile-single-rule "record" ["=" "label" ["quote" ""]] "ok")]
+      (is (true?  ((:pred r-eq)  {"class_share" 25.0})))
+      (is (false? ((:pred r-eq)  {"class_share" 24.9})))
+      (is (false? ((:pred r-neq) {"class_share" 25.0})))
+      (is (true?  ((:pred r-neq) {"class_share" 22.2})))
+      (is (true?  ((:pred r-str) {"label" ""})))
+      (is (false? ((:pred r-str) {"label" "positive"})))))
+
+  (testing "Числовые сравнения <, <=, >, >="
+    (let [r-lt  (compile-single-rule "exact-group" ["<" "count" 3] "ok")
+          r-lte (compile-single-rule "exact-group" ["<=" "count" 3] "ok")
+          r-gt  (compile-single-rule "exact-group" [">" "count" 3] "ok")
+          r-gte (compile-single-rule "exact-group" [">=" "count" 3] "ok")]
+      (is (true?  ((:pred r-lt)  {"count" 2})))
+      (is (false? ((:pred r-lt)  {"count" 3})))
+      (is (true?  ((:pred r-lte) {"count" 3})))
+      (is (false? ((:pred r-lte) {"count" 4})))
+      (is (true?  ((:pred r-gt)  {"count" 4})))
+      (is (false? ((:pred r-gt)  {"count" 3})))
+      (is (true?  ((:pred r-gte) {"count" 3})))
+      (is (false? ((:pred r-gte) {"count" 2}))))))
+
+(deftest compile-length-in-matches-logic-test
+  (testing "length считает символы Unicode (code points), включая эмодзи"
+    (let [r-len1 (compile-single-rule "record" ["=" ["length" "text"] 1] "ok")
+          r-len4 (compile-single-rule "record" ["=" ["length" "text"] 4] "ok")]
+      (is (true?  ((:pred r-len1) {"text" "👍"})))
+      (is (false? ((:pred r-len1) {"text" "Ок"})))
+      (is (true?  ((:pred r-len4) {"text" "Ок 👍"})))))
+
+  (testing "in работает со списком classes и со списком из quote"
+    (let [r-cls (compile-single-rule "record" ["in" "label" "classes"] "ok" {} ["positive" "negative"])
+          r-q   (compile-single-rule "record" ["in" "label" ["quote" ["a" "b"]]] "ok")]
+      (is (true?  ((:pred r-cls) {"label" "positive"})))
+      (is (false? ((:pred r-cls) {"label" "positve"})))
+      (is (true?  ((:pred r-q)   {"label" "b"})))
+      (is (false? ((:pred r-q)   {"label" "c"})))))
+
+  (testing "matches ищет вхождение, а ^...$ проверяет полное совпадение"
+    (let [r-html  (compile-single-rule "record" ["matches" "text" ["quote" "<[^>]+>"]] "ok")
+          r-url   (compile-single-rule "record" ["matches" "text" ["quote" "https?://|www\\."]] "ok")
+          r-punct (compile-single-rule "record" ["matches" "text" ["quote" "^[\\p{P}\\s]+$"]] "ok")]
+      (is (true?  ((:pred r-html)  {"text" "<b>Отлично!</b> https://"})))
+      (is (false? ((:pred r-html)  {"text" "Цена < 1000 руб."})))
+      (is (true?  ((:pred r-url)   {"text" "Смотри www.example.com здесь"})))
+      (is (false? ((:pred r-url)   {"text" "Обычный отзыв"})))
+      (is (true?  ((:pred r-punct) {"text" "!!! ..."})))
+      (is (false? ((:pred r-punct) {"text" "Отлично!"})))
+      (is (false? ((:pred r-punct) {"text" "👍"})))
+      (is (false? ((:pred r-punct) {"text" ""})))))
+
+  (testing "and, or (с 3 аргументами) и not"
+    (let [r-and (compile-single-rule
+                 "record"
+                 ["and" [">" ["length" "text"] 0] ["<" ["length" "text"] 5] ["!=" "label" ["quote" ""]]]
+                 "ok")
+          r-or  (compile-single-rule
+                 "record"
+                 ["or"
+                  ["matches" "text" ["quote" "<[^>]+>"]]
+                  ["matches" "text" ["quote" "https?://|www\\."]]
+                  ["matches" "text" ["quote" "^[\\p{P}\\s]+$"]]]
+                 "ok")
+          r-not (compile-single-rule "record" ["not" ["=" "label" ["quote" ""]]] "ok")]
+      (is (true?  ((:pred r-and) {"text" "Ок" "label" "positive"})))
+      (is (false? ((:pred r-and) {"text" "Ок" "label" ""})))
+      (is (true?  ((:pred r-or)  {"text" "!!!"})))
+      (is (false? ((:pred r-or)  {"text" "Нормальный текст"})))
+      (is (true?  ((:pred r-not) {"label" "positive"})))
+      (is (false? ((:pred r-not) {"label" ""})))))
+
+  (testing "compile-rules-json работает от сырой JSON-строки"
+    (let [compiled (rules/compile-rules-json
+                    "{\"rules\": [{\"code\": \"empty-text\", \"scope\": \"record\", \"severity\": \"error\", \"when\": [\"=\", [\"length\", \"text\"], 0], \"message\": \"Текст пуст\"}]}")
+          pred (-> compiled :rules first :pred)]
+      (is (true?  (pred {"text" ""})))
+      (is (false? (pred {"text" "А"}))))))
+
+(deftest compile-message-templates-test
+  (let [compiled (rules/compile-ruleset (rules/validate-ruleset extended-ruleset-raw))
+        by-code  (group-by :code (:rules compiled))
+        render-of (fn [code idx ctx]
+                    ((:render (nth (get by-code code) idx)) ctx))]
+    (is (= "Текст пуст"
+           (render-of "empty-text" 0 {"text" ""})))
+    (is (= "Метка «positve» вне списка классов"
+           (render-of "invalid-label" 1 {"label" "positve"})))
+    (is (= "Текст короче 3 символов"
+           (render-of "too-short" 0 {"text" "Ок"})))
+    (is (= "Доля класса negative: 22,2%"
+           (render-of "class-imbalance" 0 {"class" "negative" "class_share" (/ 200.0 9.0)})))
+    (is (= "Доля класса rare: 0,0%"
+           (render-of "class-imbalance" 0 {"class" "rare" "class_share" 0.0})))
+    (is (= "Доля класса half: 25,0%"
+           (render-of "class-imbalance" 0 {"class" "half" "class_share" 25.0})))))
+
+(deftest load-base-rules-and-evaluate-with-engine-test
+  (let [compiled (rules/load-rules "../rules/base.json")
+        request  {"records"
+                  [{"id" 1 "text" "Доставка вовремя" "label" "positive"}
+                   {"id" 2 "text" "Курьер приехал"   "label" "positive"}
+                   {"id" 3 "text" "Курьер приехал"   "label" "positive"}
+                   {"id" 4 "text" "Ждал неделю"      "label" "negative"}
+                   {"id" 5 "text" "Ждал неделю"      "label" "positive"}
+                   {"id" 6 "text" ""                 "label" "negative"}
+                   {"id" 7 "text" "Всё хорошо"       "label" "positve"}]
+                  "exact_groups"
+                  [{"row_ids" [2 3] "count" 2 "distinct_labels" 1 "distinct_texts" 1}
+                   {"row_ids" [4 5] "count" 2 "distinct_labels" 2 "distinct_texts" 1}]}
+        response (engine/evaluate compiled request)]
+    (is (nil? (get response "classes")))
+    (is (= [{"code" "empty-text" "severity" "error" "scope" "record"
+             "row_ids" [6] "message" "Текст пуст"}
+            {"code" "duplicate" "severity" "error" "scope" "exact-group"
+             "row_ids" [2 3] "message" "Одинаковые тексты и метки"}
+            {"code" "label-conflict" "severity" "warning" "scope" "exact-group"
+             "row_ids" [4 5] "message" "Одинаковый текст, разные метки"}]
+           (get response "issues")))
+    (is (= {"total" 7
+            "label_counts" {"positive" 4 "negative" 2 "positve" 1}
+            "issue_counts" {"empty-text" 1 "duplicate" 1 "label-conflict" 1}}
+           (get response "stats")))))

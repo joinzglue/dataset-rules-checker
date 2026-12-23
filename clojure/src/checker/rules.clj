@@ -3,7 +3,8 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.util.regex Pattern PatternSyntaxException]))
+  (:import [java.util Locale]
+           [java.util.regex Pattern PatternSyntaxException]))
 
 (def ^:private valid-scopes
   #{"record" "exact-group" "fuzzy-group" "dataset"})
@@ -353,3 +354,148 @@
                   (catch Exception e
                     (throw (rules-error (str "Не удалось прочитать файл правил '" path "': " (.getMessage e))))))]
     (parse-rules-json content)))
+
+(defn- values-equal? [a b]
+  (if (and (number? a) (number? b))
+    (== a b)
+    (= a b)))
+
+(defn- unicode-length [^String s]
+  (.codePointCount s 0 (.length s)))
+
+(defn- compile-expr [expr params classes]
+  (cond
+    (number? expr)  (constantly expr)
+    (boolean? expr) (constantly expr)
+
+    (string? expr)
+    (cond
+      (= expr "classes")      (constantly classes)
+      (contains? params expr) (constantly (get params expr))
+      :else                   (fn [ctx] (get ctx expr)))
+
+    (vector? expr)
+    (let [[op & args] expr]
+      (case op
+        "quote"
+        (constantly (first args))
+
+        "="
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx] (values-equal? (f1 ctx) (f2 ctx))))
+
+        "!="
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx] (not (values-equal? (f1 ctx) (f2 ctx)))))
+
+        "<"
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx] (< (f1 ctx) (f2 ctx))))
+
+        "<="
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx] (<= (f1 ctx) (f2 ctx))))
+
+        ">"
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx] (> (f1 ctx) (f2 ctx))))
+
+        ">="
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx] (>= (f1 ctx) (f2 ctx))))
+
+        "in"
+        (let [f1 (compile-expr (first args) params classes)
+              f2 (compile-expr (second args) params classes)]
+          (fn [ctx]
+            (let [v (f1 ctx)]
+              (boolean (some #(= v %) (f2 ctx))))))
+
+        "matches"
+        (let [f1 (compile-expr (first args) params classes)
+              pattern (Pattern/compile (second (second args)))]
+          (fn [ctx] (boolean (re-find pattern (f1 ctx)))))
+
+        "length"
+        (let [f1 (compile-expr (first args) params classes)]
+          (fn [ctx] (unicode-length (f1 ctx))))
+
+        "and"
+        (let [fns (mapv #(compile-expr % params classes) args)]
+          (fn [ctx] (boolean (every? #(% ctx) fns))))
+
+        "or"
+        (let [fns (mapv #(compile-expr % params classes) args)]
+          (fn [ctx] (boolean (some #(% ctx) fns))))
+
+        "not"
+        (let [f1 (compile-expr (first args) params classes)]
+          (fn [ctx] (not (f1 ctx))))))))
+
+(defn- format-value [v]
+  (cond
+    (integer? v) (str v)
+    (number? v)  (-> (String/format Locale/US "%.1f" (object-array [(double v)]))
+                     (str/replace "." ","))
+    (nil? v)     ""
+    :else        (str v)))
+
+(defn- split-template [template params]
+  (let [len (count template)]
+    (loop [i 0
+           acc []]
+      (if (>= i len)
+        acc
+        (let [open-idx (.indexOf ^String template "{" i)]
+          (if (= open-idx -1)
+            (conj acc [:text (subs template i)])
+            (let [close-idx (.indexOf ^String template "}" (inc open-idx))
+                  acc (if (> open-idx i)
+                        (conj acc [:text (subs template i open-idx)])
+                        acc)
+                  placeholder (subs template (inc open-idx) close-idx)
+                  part (if (contains? params placeholder)
+                         [:text (format-value (get params placeholder))]
+                         [:field placeholder])]
+              (recur (inc close-idx) (conj acc part)))))))))
+
+(defn- compile-template [template params]
+  (let [parts (split-template template params)]
+    (if (every? #(= :text (first %)) parts)
+      (constantly (apply str (map second parts)))
+      (fn [ctx]
+        (apply str
+               (map (fn [[kind val]]
+                      (if (= kind :text)
+                        val
+                        (format-value (get ctx val))))
+                    parts))))))
+
+(defn compile-ruleset
+  "Компилирует проверенный набор правил в готовые функции проверки и формирования сообщений."
+  [{:keys [classes params rules]}]
+  {:classes classes
+   :params  params
+   :rules   (mapv (fn [{:keys [code scope severity when message]}]
+                    {:code     code
+                     :scope    scope
+                     :severity severity
+                     :pred     (compile-expr when params classes)
+                     :render   (compile-template message params)})
+                  rules)})
+
+(defn compile-rules-json
+  "Разбирает JSON-строку, проверяет правила и компилирует их."
+  [json-str]
+  (compile-ruleset (parse-rules-json json-str)))
+
+(defn load-rules
+  "Читает файл правил в UTF-8, проверяет его и возвращает скомпилированный набор правил."
+  [path]
+  (compile-ruleset (load-rules-file path)))
