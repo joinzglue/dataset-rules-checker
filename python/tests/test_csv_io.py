@@ -2,7 +2,15 @@
 from __future__ import annotations
 from pathlib import Path
 import pytest
-from checker.csv_io import CsvInputError, Dataset, Record, normalize_label, normalize_text, read_dataset
+from checker.csv_io import (
+    CsvInputError,
+    Dataset,
+    Record,
+    normalize_label,
+    normalize_text,
+    read_dataset,
+    simplify_text,
+)
 
 def write_csv(tmp_path: Path, name: str, content: str, encoding: str = "utf-8") -> Path:
     path = tmp_path / name
@@ -269,3 +277,14 @@ def test_read_dataset_malformed_quotes_raise(tmp_path: Path, content: str) -> No
 def test_read_dataset_directory_path_raises(tmp_path: Path) -> None:
     with pytest.raises(CsvInputError, match="Не удалось прочитать"):
         read_dataset(tmp_path)
+
+
+def test_simplify_text_case_punctuation_symbols_emoji_and_yo() -> None:
+    assert simplify_text("Курьер приехал!") == "курьер приехал"
+    assert simplify_text("<b>Отлично!</b> https://") == "bотличноb https"
+    assert simplify_text("Отлично! 👍🏻 + = $100") == "отлично 100"
+    assert simplify_text("Семья 👨‍👩‍👧 и сердце ❤️") == "семья и сердце"
+    assert simplify_text("!!! +++ 👍") == ""
+    assert simplify_text("Ёлка") == "ёлка"
+    assert simplify_text("Елка") == "елка"
+    assert simplify_text("Ёлка") != simplify_text("Елка")

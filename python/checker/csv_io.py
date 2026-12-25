@@ -1,4 +1,4 @@
-"""Чтение, валидация и нормализация входных CSV-датасетов"""
+"""Чтение, проверка и нормализация входных CSV-датасетов."""
 
 from __future__ import annotations
 import csv
@@ -33,6 +33,21 @@ def normalize_text(value: str) -> str:
 def normalize_label(value: str) -> str:
     """Приводит метку к NFC и удаляет пробелы по краям (регистр сохраняется)"""
     return unicodedata.normalize("NFC", value).strip()
+
+
+_EMOJI_CONTROL_CHARS = frozenset({"\u200d", "\ufe0e", "\ufe0f"})
+
+
+def simplify_text(normalized_text: str) -> str:
+    """Упрощает нормализованный текст для поиска нечётких повторов."""
+    lowered = normalized_text.lower()
+    filtered = "".join(
+        ch
+        for ch in lowered
+        if ch not in _EMOJI_CONTROL_CHARS
+        and unicodedata.category(ch)[0] not in ("P", "S")
+    )
+    return " ".join(filtered.split())
 
 def read_dataset(path: str | Path) -> Dataset:
     """Читает и проверяет CSV-файл"""
