@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from checker.csv_io import Record
 from checker.report import format_summary, sort_issues, write_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -103,3 +104,53 @@ def test_format_summary_without_classes_and_zero_total() -> None:
     zero_text = format_summary({"total": 0, "label_counts": {}, "issue_counts": {}}, classes=["positive"])
     assert "0 (0,0 %)" in zero_text
     assert "Всего записей" in zero_text
+
+
+def test_format_summary_with_cleaned_records_matches_reference() -> None:
+    stats = {
+        "total": 10,
+        "label_counts": {"positive": 7, "negative": 2, "positve": 1},
+        "issue_counts": {
+            "duplicate": 1,
+            "near-duplicate": 1,
+            "label-conflict": 1,
+            "empty-text": 1,
+            "invalid-label": 1,
+            "too-short": 1,
+            "noise-pattern": 1,
+            "class-imbalance": 1,
+        },
+    }
+    cleaned = [
+        Record(1, "Доставка вовремя", "positive", ("Доставка вовремя", "positive")),
+        Record(2, "Курьер приехал", "positive", ("Курьер приехал", "positive")),
+        Record(4, "Ждал неделю", "negative", ("Ждал неделю", "negative")),
+        Record(5, "Ждал неделю", "positive", ("Ждал неделю", "positive")),
+        Record(7, "Всё хорошо", "positve", ("Всё хорошо", "positve")),
+    ]
+
+    text = format_summary(stats, classes=["positive", "negative"], cleaned_records=cleaned)
+
+    assert "После очистки" in text
+    assert "7 (70,0 %)" in text and "3 (60,0 %)" in text
+    assert "2 (20,0 %)" in text and "1 (20,0 %)" in text
+    assert "1 (10,0 %)" in text and "1 (20,0 %)" in text
+    assert "Всего записей" in text and "| 10" in text and "| 5" in text
+    assert "Всего" in text and "| 8" in text
+
+
+def test_format_summary_cleaned_without_classes_and_all_removed() -> None:
+    stats = {
+        "total": 2,
+        "label_counts": {"positive": 1, "negative": 1},
+        "issue_counts": {"empty-text": 1},
+    }
+    cleaned_one = [Record(1, "Ок", "positive", ("Ок", "positive"))]
+    text = format_summary(stats, classes=None, cleaned_records=cleaned_one)
+    assert "После очистки" in text
+    assert "1 (100,0 %)" in text
+    assert "0 (0,0 %)" in text
+
+    text_empty = format_summary(stats, classes=["positive", "negative"], cleaned_records=[])
+    assert "0 (0,0 %)" in text_empty
+    assert "| 0" in text_empty

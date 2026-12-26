@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+from checker.csv_io import Record
 
 
 class ReportError(RuntimeError):
@@ -71,26 +74,49 @@ def _format_table(headers: list[str], rows: list[list[str]], footer: list[str] |
 def format_summary(
     stats: dict[str, Any],
     classes: Sequence[str] | None = None,
+    cleaned_records: Sequence[Record] | None = None,
 ) -> str:
-    """Формирует текстовую сводку по исходному набору данных и замечаниям."""
+    """Формирует текстовую сводку по набору данных (до и, при наличии, после очистки) и замечаниям."""
     total = int(stats.get("total", 0))
     label_counts: dict[str, int] = dict(stats.get("label_counts") or {})
     issue_counts: dict[str, int] = dict(stats.get("issue_counts") or {})
+
+    with_clean = cleaned_records is not None
+    cleaned_total = len(cleaned_records) if cleaned_records is not None else 0
+    cleaned_counts: Counter[str] = (
+        Counter(rec.label for rec in cleaned_records)
+        if cleaned_records is not None
+        else Counter()
+    )
 
     class_rows: list[list[str]] = []
     if classes is not None:
         allowed = set(classes)
         for cls in classes:
-            class_rows.append([cls, _format_count_share(int(label_counts.get(cls, 0)), total)])
-        invalid_count = sum(int(cnt) for lbl, cnt in label_counts.items() if lbl not in allowed)
-        class_rows.append(["invalid", _format_count_share(invalid_count, total)])
+            row = [cls, _format_count_share(int(label_counts.get(cls, 0)), total)]
+            if with_clean:
+                row.append(_format_count_share(cleaned_counts.get(cls, 0), cleaned_total))
+            class_rows.append(row)
+        invalid_before = sum(int(cnt) for lbl, cnt in label_counts.items() if lbl not in allowed)
+        invalid_row = ["invalid", _format_count_share(invalid_before, total)]
+        if with_clean:
+            invalid_after = sum(cnt for lbl, cnt in cleaned_counts.items() if lbl not in allowed)
+            invalid_row.append(_format_count_share(invalid_after, cleaned_total))
+        class_rows.append(invalid_row)
     else:
-        for lbl in sorted(label_counts):
+        all_labels = sorted(set(label_counts) | set(cleaned_counts))
+        for lbl in all_labels:
             display = lbl if lbl != "" else "(пусто)"
-            class_rows.append([display, _format_count_share(int(label_counts[lbl]), total)])
+            row = [display, _format_count_share(int(label_counts.get(lbl, 0)), total)]
+            if with_clean:
+                row.append(_format_count_share(cleaned_counts.get(lbl, 0), cleaned_total))
+            class_rows.append(row)
+
+    headers = ["Класс", "До очистки"] + (["После очистки"] if with_clean else [])
+    footer = ["Всего записей", str(total)] + ([str(cleaned_total)] if with_clean else [])
 
     lines = ["Сводка по датасету"]
-    lines.extend(_format_table(["Класс", "До очистки"], class_rows, ["Всего записей", str(total)]))
+    lines.extend(_format_table(headers, class_rows, footer))
     lines.append("* Проценты указаны от общего числа записей.")
     lines.append("")
 
